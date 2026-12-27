@@ -28,7 +28,8 @@ async function check(browser, engine, width) {
   await page.evaluate(() => { renameCurrentSetup('Varsity'); setPlayerLabel('O1', 'ANA'); });
   const item = await menu(page, 'Back Up All Setups');
   const [download] = await Promise.all([page.waitForEvent('download'), item.click()]);
-  assert.match(download.suggestedFilename(), /^Serve Receive setups \d{4}-\d\d-\d\d\.json$/);
+  // WebKit on Linux reports the spaces as underscores.
+  assert.match(download.suggestedFilename(), /^Serve[ _]Receive[ _]setups[ _]\d{4}-\d\d-\d\d\.json$/);
   const file = { name: 'backup.json', mimeType: 'application/json', buffer: fs.readFileSync(await download.path()) };
 
   assert.equal(await restore(page, file), 'Nothing to restore');
