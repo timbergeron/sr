@@ -232,13 +232,15 @@ function drawPrintCourt(ctx, index, left, top, width, height, artwork = { player
     ctx.lineWidth = passer ? 2 : 0.9;
     ctx.stroke();
     // Wider and greyer than on screen: a 26° arc on an 18pt disc blurs into the outline.
-    const arcRadius = radius - radius * 2 * 0.17;
+    // It sits in the narrow band outside a two-line label: any further in and it
+    // strikes through the jersey number or the role code.
+    const arcRadius = radius - radius * 2 * 0.105;
     const centreAngle = SR.ZONE_GEOM[zone].row === 'F' ? -Math.PI / 2 : Math.PI / 2;
     const half = 25 * Math.PI / 180;
     ctx.beginPath();
     ctx.arc(centre.x, centre.y, arcRadius, centreAngle - half, centreAngle + half);
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.70)';
-    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = photo ? 'rgba(255, 255, 255, 0.85)' : 'rgba(0, 0, 0, 0.70)';
+    ctx.lineWidth = radius * 0.10;
     ctx.lineCap = 'round';
     ctx.stroke();
     ctx.lineCap = 'butt';

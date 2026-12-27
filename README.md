@@ -28,8 +28,20 @@ all roster details remain stored and shared. Share links require numeric version
 boundary ties caused by coordinate rounding are separated inward. Player drags are
 scoped to the document and system where they began.
 
+**Back Up All Setups** in the setup menu downloads every setup, with its photos and
+logo, as one JSON file. **Restore from Backup…** reads that file, or one made by the
+iPhone and iPad app, and adds its setups beside the ones already here. Unchanged
+setups are skipped; one that has changed since comes back as a separate “(backup)”
+copy. If the browser has no room for them, nothing is changed. On the recovery screen
+a backup replaces a library that can’t be opened, after setting the unreadable data
+aside under its own storage key. `node tests/backup.cjs` covers this in a browser.
+
+Edits share one write to browser storage every half second, and leaving the page
+finishes the write. Reset and Smart Arrange do nothing to Undo when a court is already
+arranged that way. A pasted message is searched for a share link.
+
 The web app includes the player-photo, team-watermark and display changes through
-native revision `2cd83c4` (2026-10-16). In **Your team**, use **Add photo** beside a
+native revision `2cd83c4` (2026-10-16), and the later native changes above. In **Your team**, use **Add photo** beside a
 position, then drag or pinch to frame it and choose **Use Photo**. A zoom slider,
 arrow-key crop movement, and **Reset crop** are available. **Adjust crop** reopens
 the retained source; canceling preserves the saved photo. Photos follow the
@@ -43,7 +55,8 @@ photos keep their labels. This preference is saved with setups and shared links,
 and applies to all six courts and image/PDF exports.
 
 **Reset positions** (or **Reset R1** on phones) sits beside each court's view menu.
-It restores Court Position for that rotation, keeps receivers and player details,
+**Smart Arrange**, shown as a wand when space is tight, is next to it and returns the
+court to Receive view. Reset restores Court Position for that rotation, keeps receivers and player details,
 and can be undone. The button is disabled when the saved formation already matches
 Court Position. Resetting all six rotations from **Edit** asks for confirmation.
 

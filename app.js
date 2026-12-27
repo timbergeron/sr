@@ -264,17 +264,22 @@ function normalizePayload(raw) {
   return payload;
 }
 
-// Accepts a full link, a bare fragment, or just the sr= part.
-function payloadFromText(text) {
-  let fragment = String(text || '').trim();
-  const hashIndex = fragment.indexOf('#');
-  if (hashIndex >= 0) fragment = fragment.slice(hashIndex + 1);
-  if (!fragment.startsWith(SHARE_HASH_PREFIX)) return null;
+function payloadFromEncoded(encoded) {
   try {
-    return normalizePayload(decodeSharePayload(fragment.slice(SHARE_HASH_PREFIX.length)));
+    return normalizePayload(decodeSharePayload(encoded));
   } catch (_) {
     return null;
   }
+}
+
+// Accepts a full link, a bare fragment, just the sr= part, or a message with any
+// of them inside it, so copying a whole text from another coach works.
+function payloadFromText(text) {
+  for (const match of String(text || '').matchAll(/(?:^|[^A-Za-z0-9])sr=([A-Za-z0-9+/_-]+)/g)) {
+    const payload = payloadFromEncoded(match[1]);
+    if (payload) return payload;
+  }
+  return null;
 }
 
 function hasShareHash(text) {
@@ -622,9 +627,18 @@ function nudgePlayer(index, zone, dx, dy) {
   const rotation = state.rotations[index];
   if (!rotation || !rotation.positions[zone]) return;
   const current = rotation.positions[zone];
-  pushUndo(`Move ${label(occupantAt(rotation, zone).id)}`, stateSnapshot(), { rotation: index });
+  const snapshot = stateSnapshot();
+  const before = clonePositions(rotation.positions);
   setPosition(index, zone, { x: current.x + dx * 0.25, y: current.y + dy * 0.25 });
+  // Against a boundary a step can leave everyone in place; keep the last useful Undo.
+  if (!positionsDiffer(before, rotation.positions)) return;
+  pushUndo(`Move ${label(occupantAt(rotation, zone).id)}`, snapshot, { rotation: index });
   bumpShare();
+}
+
+function positionsDiffer(before, after) {
+  return POSITION_ZONES.some(zone => before[zone] && after[zone]
+    && (before[zone].x !== after[zone].x || before[zone].y !== after[zone].y));
 }
 
 function beginPlayerDrag(index, zone) {
@@ -646,11 +660,7 @@ function updatePlayerDrag(drag, point) {
 function finishPlayerDrag(drag) {
   if (!isCurrentPlayerDrag(drag)) return false;
   const rotation = state.rotations[drag.index];
-  if (!rotation || !POSITION_ZONES.some(zone => {
-    const before = drag.before[zone];
-    const after = rotation.positions[zone];
-    return before && after && (before.x !== after.x || before.y !== after.y);
-  })) return false;
+  if (!rotation || !positionsDiffer(drag.before, rotation.positions)) return false;
   pushUndo(`Move ${label(occupantAt(rotation, drag.zone).id)}`, drag.snapshot, { rotation: drag.index });
   bumpShare();
   return true;
@@ -723,8 +733,21 @@ function setPassersInRotation(selection, index) {
   bumpShare();
 }
 
+// Whether applying this style would leave the court exactly as it is.
+function isArranged(index, style) {
+  if (setupStyleFor(index) !== style) return false;
+  const current = state.rotations[index].positions;
+  const fresh = buildRotationAt(index, passerSetFor(index), style).positions;
+  return POSITION_ZONES.every(zone => current[zone] && !isHandPlaced(current[zone], fresh[zone]));
+}
+
 function arrangeRotation(index, style, undoLabel) {
   if (!state.rotations[index]) return;
+  if (isArranged(index, style)) {
+    noteWithoutUndo(style === 'smart' ? `R${index + 1} is already smart arranged` : `R${index + 1} is already in court positions`);
+    notifyStateChange();
+    return;
+  }
   pushUndo(undoLabel, stateSnapshot(), { rotation: index, restoresSetupStyle: true });
   state.rotationSetupStyles[index] = style;
   state.rotations[index] = buildRotationAt(index, passerSetFor(index), style);
@@ -741,6 +764,12 @@ function smartArrange(index) {
 }
 
 function arrangeAll(style, undoLabel) {
+  if (state.rotations.every((_, index) => isArranged(index, style))) {
+    noteWithoutUndo(style === 'smart' ? 'All six rotations are already smart arranged'
+      : 'All six rotations are already in court positions');
+    notifyStateChange();
+    return;
+  }
   pushUndo(undoLabel);
   state.setupStyle = style;
   state.rotationSetupStyles = {};
@@ -807,6 +836,14 @@ function pushUndo(undoLabel, snapshot = stateSnapshot(), opts = {}) {
 function noteRearrangement(what) {
   const top = undoStack[undoStack.length - 1];
   lastRearrangement = { id: uid(), what, undoId: top ? top.id : null };
+}
+
+// For news that isn't an edit, such as a tap that had nothing to change. It must
+// not offer to undo whatever edit happened to come before it. It replaces an older
+// Undo message: two stacked notices would cover players on a phone.
+function noteWithoutUndo(what) {
+  lastUndo = null;
+  lastRearrangement = { id: uid(), what, undoId: null };
 }
 
 function canUndoRearrangement() {
@@ -891,6 +928,11 @@ let library = { setups: [], currentID: null };
 let persistenceIssue = null;
 let persistenceEnabled = false;
 let unreadableLibraryText = null;
+// The library holds every setup's photos, so writing it on each keystroke can be
+// felt. The page turns this on; edits then share one write per interval.
+let coalescesSaves = false;
+let pendingSave = 0;
+const SAVE_INTERVAL = 500;
 // A shared link on screen before the coach decides whether to keep it.
 let pendingImport = null;
 
@@ -925,6 +967,11 @@ function applySetup(setup) {
   applyState(setupPayload(setup));
 }
 
+function isValidLibrary(setups) {
+  return setups.length > 0 && new Set(setups.map(s => s && s.id)).size === setups.length && setups.every(s => s
+    && typeof s.id === 'string' && typeof s.name === 'string' && typeof s.json === 'string' && setupPayload(s));
+}
+
 // Only an absent library is a first visit. Unreadable saved work is never replaced.
 function readLibrary() {
   const store = storage();
@@ -939,43 +986,64 @@ function readLibrary() {
   try {
     const parsed = JSON.parse(text);
     const setups = Array.isArray(parsed.setups) ? parsed.setups : [];
-    const ids = new Set(setups.map(s => s && s.id));
-    const valid = setups.length > 0 && ids.size === setups.length && setups.every(s => s
-      && typeof s.id === 'string' && typeof s.name === 'string' && typeof s.json === 'string'
-      && setupPayload(s));
-    if (!valid) return { unreadable: true, text };
+    if (!isValidLibrary(setups)) return { unreadable: true, text };
     return { library: { setups, currentID: typeof parsed.currentID === 'string' ? parsed.currentID : setups[0].id } };
   } catch (_) {
     return { unreadable: true, text };
   }
 }
 
+function libraryText(contents, indent) {
+  return JSON.stringify({ version: 1, currentID: contents.currentID, setups: contents.setups }, null, indent);
+}
+
+// Writes now, taking any scheduled edits with it.
 function saveLibrary() {
   if (!persistenceEnabled || persistenceIssue === 'unreadableLibrary') return;
+  if (pendingSave) clearTimeout(pendingSave);
+  pendingSave = 0;
   try {
     const store = storage();
     if (!store) throw new Error('Storage unavailable');
-    store.setItem(LIBRARY_KEY, JSON.stringify({ version: 1, currentID: library.currentID, setups: library.setups }));
+    store.setItem(LIBRARY_KEY, libraryText(library));
     persistenceIssue = null;
   } catch (_) {
     persistenceIssue = 'saveFailed';
   }
 }
 
-// Every change is written into the setup that is open, straight away.
-function persist() {
+// Later edits join the write already scheduled rather than pushing it back.
+function scheduleSave() {
+  if (pendingSave) return;
+  pendingSave = setTimeout(() => {
+    const issue = persistenceIssue;
+    saveLibrary();
+    if (issue !== persistenceIssue) notifyStateChange();
+  }, SAVE_INTERVAL);
+}
+
+// Call before the page can go away: every edit is stored when this returns.
+function finishSaving() {
+  if (pendingSave) saveLibrary();
+}
+
+// Every change goes straight into the setup that is open.
+function persist(immediately = false) {
   if (!persistenceEnabled || persistenceIssue === 'unreadableLibrary' || pendingImport) return;
   const setup = currentSetup();
   if (!setup) return;
   const json = payloadJSON(buildSharePayload());
   // Image setters replace the artwork value; player drags need not revalidate
   // or compare megabytes of unchanged photo data.
-  if (setup.json !== json || setup.images !== state.images) {
+  const changed = setup.json !== json || setup.images !== state.images;
+  if (changed) {
     setup.json = json;
     setup.images = state.images;
     setup.modified = new Date().toISOString();
   }
-  saveLibrary();
+  if (!changed && !immediately && !persistenceIssue) return;
+  if (coalescesSaves && !immediately) scheduleSave();
+  else saveLibrary();
 }
 
 function bumpShare() {
@@ -995,7 +1063,7 @@ function retryPersistence() {
       forgetHistory();
     }
   } else {
-    persist();
+    persist(true);
   }
   notifyStateChange();
 }
@@ -1004,7 +1072,112 @@ function retryPersistence() {
 // original text exactly as it was stored.
 function backupText() {
   if (persistenceIssue === 'unreadableLibrary' && unreadableLibraryText !== null) return unreadableLibraryText;
-  return JSON.stringify({ version: 1, currentID: library.currentID, setups: library.setups }, null, 2);
+  return libraryText(library, 2);
+}
+
+// The iPhone and iPad app writes photos as bare base64 and dates as seconds since 2001.
+function backupImage(value) {
+  if (typeof value !== 'string' || value.startsWith('data:')) return value;
+  const type = value.startsWith('/9j/') ? 'jpeg' : value.startsWith('iVBOR') ? 'png' : value.startsWith('UklGR') ? 'webp' : null;
+  return type && `data:image/${type};base64,${value}`;
+}
+
+function backupImages(raw) {
+  const each = images => Object.fromEntries(Object.entries(images || {}).map(([id, value]) => [id, backupImage(value)]));
+  return normalizedSetupImages({ ...raw, players: each(raw?.players), playerSources: each(raw?.playerSources),
+    teamLogo: backupImage(raw?.teamLogo) });
+}
+
+function backupDate(value) {
+  const date = new Date(typeof value === 'number' ? (value + 978307200) * 1000 : value);
+  return Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString();
+}
+
+// Reads a backup from this app or the iPhone and iPad app. All or nothing: quietly
+// leaving out a damaged setup would look like success.
+function decodeBackup(text) {
+  try {
+    const parsed = JSON.parse(text);
+    if (!Array.isArray(parsed.setups) || !isValidLibrary(parsed.setups)) return null;
+    const setups = parsed.setups.map(({ id, name, json, images, modified }) =>
+      ({ id, name, json, images: backupImages(images), modified: backupDate(modified) }));
+    const open = setups.find(s => s.id === parsed.currentID) || setups[0];
+    return { setups, currentID: open.id };
+  } catch (_) {
+    return null;
+  }
+}
+
+function setupContents(setup) {
+  return payloadJSON(setupPayload(setup)) + JSON.stringify(normalizedSetupImages(setup.images));
+}
+
+// What restoring would add. Setups already here, unchanged, are left out so restoring
+// twice is harmless. One that has changed since the backup comes back as a separate
+// copy, and nothing here is replaced.
+function setupsToRestore(backup) {
+  const existing = library.setups.map(s => ({ id: s.id, name: s.name, contents: setupContents(s) }));
+  const added = [];
+  const taken = key => value => [...library.setups, ...added].some(s => s[key] === value);
+  for (const saved of backup.setups) {
+    const copyName = `${saved.name} (backup)`;
+    const contents = setupContents(saved);
+    if (existing.some(s => (s.id === saved.id || s.name === saved.name || s.name.startsWith(copyName))
+      && s.contents === contents)) continue;
+    const setup = { ...saved };
+    if (taken('id')(setup.id)) setup.id = uid();
+    if (taken('name')(setup.name)) {
+      setup.name = copyName;
+      for (let n = 2; taken('name')(setup.name); n++) setup.name = `${copyName} ${n}`;
+    }
+    added.push(setup);
+  }
+  return added;
+}
+
+// Adds a backup's setups beside the ones already here; the open setup stays open.
+// Returns false, with everything as it was, when the browser can't store them.
+function restoreBackup(backup) {
+  if (persistenceIssue === 'unreadableLibrary') retryPersistence();
+  if (persistenceIssue === 'unreadableLibrary') return replaceUnreadableLibrary(backup);
+  persist();
+  const added = setupsToRestore(backup);
+  if (!added.length) return true;
+  const before = library.setups;
+  library.setups = [...before, ...added];
+  saveLibrary();
+  if (persistenceIssue) {
+    library.setups = before;
+    saveLibrary();
+    notifyStateChange();
+    return false;
+  }
+  // The open setup looks the same, so say that something happened.
+  noteWithoutUndo(`Restored ${added.length} setup${added.length === 1 ? '' : 's'}`);
+  notifyStateChange();
+  return true;
+}
+
+// There is nothing to add to, so the backup becomes the library. The unreadable text
+// is copied aside first, and stays where it was if either write fails.
+function replaceUnreadableLibrary(backup) {
+  const store = storage();
+  const aside = `${LIBRARY_KEY}.unreadable-${uid()}`;
+  try {
+    store.setItem(aside, store.getItem(LIBRARY_KEY));
+    store.setItem(LIBRARY_KEY, libraryText(backup));
+  } catch (_) {
+    try { store.removeItem(aside); } catch (_) { /* Nothing was set aside. */ }
+    return false;
+  }
+  library = backup;
+  persistenceIssue = null;
+  persistenceEnabled = true;
+  unreadableLibraryText = null;
+  applySetup(currentSetup());
+  forgetHistory();
+  notifyStateChange();
+  return true;
 }
 
 function uniqueSetupName(wanted, excludingID = null) {

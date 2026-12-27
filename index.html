@@ -19,7 +19,7 @@
 </script>
 <link rel="icon" type="image/png" href="assets/favicon-64.png" />
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
-<link rel="stylesheet" href="styles.css?v=4db9c6d364f0" />
+<link rel="stylesheet" href="styles.css?v=f3a36e986ace" />
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" />
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" defer></script>
 <script src="qrcode.min.js?v=c541ef063278" defer></script>
@@ -163,14 +163,17 @@
       <div class="passer-bar" id="passer-bar"></div>
       <div class="status-strip" id="status-strip"></div>
       <div id="phone-zone-row">
-        <button class="text-button reset-positions" id="phone-reset-button" type="button">Reset R1</button>
+        <div class="position-actions">
+          <button class="text-button reset-positions" id="phone-reset-button" type="button">Reset R1</button>
+          <button class="text-button smart-arrange" id="phone-smart-button" type="button"></button>
+        </div>
         <button class="tool-button court-view-button" id="phone-court-view-button" type="button" aria-haspopup="menu" aria-expanded="false">Court view · Receive ▾</button>
         <span class="reset-status" id="phone-reset-status">Positions adjusted</span>
       </div>
     </section>
 
     <div class="courts" id="courts"></div>
-    <p class="drag-hint" id="drag-hint" hidden><i class="fa-regular fa-hand-pointer" aria-hidden="true"></i> Drag players to adjust. Tap one to see its positioning rules.</p>
+    <p class="drag-hint" id="drag-hint" hidden><i class="fa-regular fa-hand-pointer" aria-hidden="true"></i> <span id="drag-hint-text"></span></p>
     <a class="native-app-link" id="ios-app-link" href="https://apps.apple.com/app/serve-receive/id6812967147" target="_blank" rel="noopener noreferrer">
       <img src="assets/icon-128.png" alt="" width="32" height="32" />
       <span><strong>Serve Receive</strong><span>iPhone &amp; iPad · App Store</span></span>
@@ -182,10 +185,11 @@
   <div class="recovery-panel">
     <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
     <h2>Your saved setups couldn’t be opened</h2>
-    <p>Your saved data has been kept unchanged. Try again, or export a copy for recovery.</p>
+    <p>Your saved data has been kept unchanged. Try again, export a copy for recovery, or restore a backup you made earlier.</p>
     <div class="recovery-actions">
       <button class="button primary" type="button" data-action="retry-save">Try again</button>
       <button class="button" type="button" data-action="export-backup">Export saved data</button>
+      <button class="button" type="button" data-action="restore-backup">Restore from backup…</button>
     </div>
   </div>
 </div>
@@ -195,6 +199,7 @@
 <div class="menu" id="menu" role="menu" hidden></div>
 
 <input type="file" id="setup-image-input" accept="image/*" hidden />
+<input type="file" id="backup-input" accept=".json,application/json" hidden />
 <dialog class="sheet photo-editor" id="photo-editor" aria-labelledby="photo-editor-title">
   <form method="dialog" id="photo-editor-form">
     <header class="sheet-header">
@@ -262,6 +267,17 @@
   </form>
 </dialog>
 
+<dialog class="alert" id="restore-dialog" aria-labelledby="restore-title" aria-describedby="restore-message">
+  <form method="dialog">
+    <h2 id="restore-title">Restore setups?</h2>
+    <p id="restore-message"></p>
+    <div class="alert-actions">
+      <button class="button" type="button" id="restore-cancel" data-close>Cancel</button>
+      <button class="button primary" type="submit" id="restore-confirm" value="restore">Restore</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog class="alert" id="reset-all-dialog" aria-labelledby="reset-all-title">
   <form method="dialog">
     <h2 id="reset-all-title">Reset all six rotations?</h2>
@@ -287,8 +303,8 @@
 <dialog class="alert" id="open-link-dialog" aria-labelledby="open-link-title">
   <form method="dialog" id="open-link-form">
     <h2 id="open-link-title">Open a shared link</h2>
-    <p>Paste a Serve Receive link from another coach. You can look at it before saving it as a new setup.</p>
-    <input class="field" type="text" id="open-link-input" placeholder="https://timbergeron.com/sr/#sr=…" autocomplete="off" aria-label="Shared link" />
+    <p>Paste a Serve Receive link, or the whole message it came in. You can look at it before saving it as a new setup.</p>
+    <textarea class="field" id="open-link-input" rows="3" placeholder="https://timbergeron.com/sr/#sr=…" autocomplete="off" spellcheck="false" aria-label="Shared link"></textarea>
     <p class="field-error" id="open-link-error" hidden>No Serve Receive link found. Check that the whole link was copied.</p>
     <div class="alert-actions">
       <button class="button" type="button" data-close>Cancel</button>
@@ -309,11 +325,11 @@
 </dialog>
 
 <script src="formation.js?v=70a18293dab8"></script>
-<script src="app.js?v=2558e40e5ef3"></script>
+<script src="app.js?v=ea5b1a9b5acd"></script>
 <script src="images.js?v=2821e4df8f1d"></script>
 <script src="labels.js?v=9b7f27f309df"></script>
 <script src="court.js?v=58f8a77268b7"></script>
-<script src="export.js?v=81756d211b8b"></script>
-<script src="ui.js?v=fc1c1472d302"></script>
+<script src="export.js?v=4f828ac5f0ca"></script>
+<script src="ui.js?v=a3d62d039484"></script>
 </body>
 </html>

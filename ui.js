@@ -15,6 +15,7 @@ const ui = {
   importKey: null,
   menuButton: null,
   pendingSystem: null,
+  pendingRestore: null,
   newSetupSystem: '5-1',
   newSetupStyle: 'smart',
   hasInteracted: false
@@ -25,6 +26,7 @@ const STYLE_DETAILS = {
   courtPosition: 'Place each player in their standard rotation zone, with three at the front and three at the back.'
 };
 const ROTATION_PREFERENCE = 'serve-receive.rotation';
+const SMART_BUTTON_CONTENT = '<i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span class="wide-label">Smart Arrange</span>';
 const INTERACTED_PREFERENCE = 'serve-receive.hasInteracted';
 
 const $ = id => document.getElementById(id);
@@ -81,6 +83,11 @@ function initPage() {
   ui.rotation = Math.min(5, Math.max(0, Number(readPreference(ROTATION_PREFERENCE)) || 0));
   ui.hasInteracted = readPreference(INTERACTED_PREFERENCE) === 'true';
   startApp();
+  coalescesSaves = true;
+  window.addEventListener('pagehide', finishSaving);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') finishSaving();
+  });
   buildCourts();
   buildLegend();
   wireControls();
@@ -134,6 +141,9 @@ function render() {
   renderCards();
   renderNotices();
   $('drag-hint').hidden = ui.hasInteracted || Boolean(pendingImport);
+  $('drag-hint-text').textContent = ui.zoneView.has(ui.rotation)
+    ? 'Choose Receive in Court view to move players.'
+    : 'Drag players to adjust. Tap one to see its positioning rules.';
 }
 
 function renderToolbar() {
@@ -554,8 +564,14 @@ function buildCourts() {
     const resetButton = element('button', 'text-button reset-positions', 'Reset positions');
     resetButton.type = 'button';
     resetButton.addEventListener('click', () => resetCourtFromControls(i));
+    const smartButton = element('button', 'text-button smart-arrange');
+    smartButton.type = 'button';
+    smartButton.innerHTML = SMART_BUTTON_CONTENT;
+    smartButton.addEventListener('click', () => smartArrangeFromControls(i));
+    const actions = element('div', 'position-actions');
+    actions.append(resetButton, smartButton);
     const resetStatus = element('span', 'reset-status', 'Positions adjusted');
-    zoneRow.append(resetButton, viewButton, resetStatus);
+    zoneRow.append(actions, viewButton, resetStatus);
 
     const court = createCourt({
       index: i,
@@ -576,7 +592,7 @@ function buildCourts() {
     frame.appendChild(court.element);
     card.append(head, zoneRow, frame);
     inner.appendChild(card);
-    ui.cards.push({ card, heading, setter, receiving, flag, viewButton, resetButton, resetStatus });
+    ui.cards.push({ card, heading, setter, receiving, flag, viewButton, resetButton, smartButton, resetStatus });
     ui.courts.push(court);
   }
 
@@ -617,10 +633,12 @@ function renderCards() {
     parts.flag.hidden = isRotationLegal(i);
     renderCourtViewButton(parts.viewButton, i);
     renderResetControls(parts.resetButton, parts.resetStatus, i);
+    renderSmartButton(parts.smartButton, i);
     ui.courts[i].update();
   });
   renderCourtViewButton($('phone-court-view-button'), ui.rotation);
   renderResetControls($('phone-reset-button'), $('phone-reset-status'), ui.rotation);
+  renderSmartButton($('phone-smart-button'), ui.rotation);
 }
 
 function positionsAlreadyInZones(index) {
@@ -633,12 +651,36 @@ function positionsAlreadyInZones(index) {
 
 function renderResetControls(button, status, index) {
   const matches = positionsAlreadyInZones(index);
-  button.textContent = isPhone() ? `Reset R${index + 1}` : 'Reset positions';
+  if (isPhone()) button.textContent = `Reset R${index + 1}`;
+  else button.replaceChildren('Reset', element('span', 'mid-label', ' positions'));
   button.disabled = matches || Boolean(pendingImport);
   button.setAttribute('aria-label', `Reset positions in rotation ${index + 1}`);
   button.title = matches ? 'Already in court positions' : 'Return players to court positions, keeping receiver selections and player details';
   status.classList.toggle('is-adjusted', !matches);
   status.setAttribute('aria-hidden', String(matches));
+}
+
+function renderSmartButton(button, index) {
+  button.disabled = Boolean(pendingImport);
+  button.setAttribute('aria-label', `Smart Arrange rotation ${index + 1}`);
+  button.title = 'Smart Arrange: create a receive formation using this rotation’s selected receivers';
+}
+
+// Smart Arrange changes the receive formation, so the court has to be showing it.
+function smartArrangeCourt(index) {
+  ui.zoneView.delete(index);
+  smartArrange(index);
+}
+
+function smartArrangeAllCourts() {
+  ui.zoneView.clear();
+  smartArrangeAll();
+}
+
+function smartArrangeFromControls(index) {
+  ui.rotation = index;
+  writePreference(ROTATION_PREFERENCE, String(index));
+  smartArrangeCourt(index);
 }
 
 function resetCourtFromControls(index) {
@@ -649,7 +691,7 @@ function resetCourtFromControls(index) {
 
 function renderCourtViewButton(button, index) {
   const view = ui.zoneView.has(index) ? SETUP_STYLE_TITLES.courtPosition : 'Receive';
-  button.textContent = `Court view · ${view} ▾`;
+  button.replaceChildren('Court view', element('span', 'wide-label', ` · ${view}`), ' ▾');
   button.setAttribute('aria-label', `Court view for rotation ${index + 1}, ${view}, player names and numbers ${state.showPlayerNamesAndNumbers ? 'on' : 'off'}, labels on photos ${state.showPhotoLabels ? 'on' : 'off'}, position badges ${state.showPositionBadges ? 'on' : 'off'}`);
 }
 
@@ -836,7 +878,10 @@ function setupMenuItems() {
     {
       label: 'Delete…', icon: 'fa-regular fa-trash-can', destructive: true,
       disabled: library.setups.length < 2, action: openDelete
-    }
+    },
+    { divider: true },
+    { label: 'Back Up All Setups', icon: 'fa-regular fa-hard-drive', action: downloadBackup },
+    { label: 'Restore from Backup…', icon: 'fa-solid fa-clock-rotate-left', action: chooseBackup }
   ];
 }
 
@@ -846,10 +891,10 @@ function editMenuItems() {
     { label: 'Undo', icon: 'fa-solid fa-arrow-rotate-left', disabled: !canUndo(), title: undoActionLabel(), action: undo },
     { section: `Rotation ${index + 1}` },
     { label: `Reset Rotation ${index + 1}`, icon: 'fa-solid fa-arrows-rotate', title: `Restore standard court positions in rotation ${index + 1}`, action: () => resetCourt(index) },
-    { label: SETUP_STYLE_TITLES.smart, icon: 'fa-solid fa-wand-magic-sparkles', title: `Arrange rotation ${index + 1} using its selected passers`, action: () => smartArrange(index) },
+    { label: SETUP_STYLE_TITLES.smart, icon: 'fa-solid fa-wand-magic-sparkles', title: `Arrange rotation ${index + 1} using its selected passers`, action: () => smartArrangeCourt(index) },
     { section: 'All Rotations' },
     { label: 'Reset All Rotations', icon: 'fa-solid fa-arrows-rotate', title: 'Restore standard court positions in all six rotations', action: () => $('reset-all-dialog').showModal() },
-    { label: `${SETUP_STYLE_TITLES.smart} All Rotations`, icon: 'fa-solid fa-wand-magic-sparkles', title: "Arrange all six rotations using each rotation's selected passers", action: smartArrangeAll }
+    { label: `${SETUP_STYLE_TITLES.smart} All Rotations`, icon: 'fa-solid fa-wand-magic-sparkles', title: "Arrange all six rotations using each rotation's selected passers", action: smartArrangeAllCourts }
   ];
 }
 
@@ -1004,7 +1049,57 @@ async function runExport(exporter) {
 
 function downloadBackup() {
   const blob = new Blob([backupText()], { type: 'application/json' });
-  deliverFile(blob, 'Serve Receive setups.json');
+  const now = new Date();
+  const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, '0')).join('-');
+  deliverFile(blob, `Serve Receive setups ${day}.json`);
+}
+
+function chooseBackup() {
+  $('backup-input').value = '';
+  $('backup-input').click();
+}
+
+function namesList(names) {
+  const listed = names.length > 5 ? [...names.slice(0, 5), `${names.length - 5} more`] : names;
+  if (listed.length < 3) return listed.join(' and ');
+  return `${listed.slice(0, -1).join(', ')}, and ${listed[listed.length - 1]}`;
+}
+
+function showRestoreDialog(title, message, backup = null) {
+  ui.pendingRestore = backup;
+  $('restore-title').textContent = title;
+  $('restore-message').textContent = message;
+  $('restore-confirm').hidden = !backup;
+  $('restore-cancel').textContent = backup ? 'Cancel' : 'OK';
+  $('restore-dialog').showModal();
+}
+
+async function openBackup(file) {
+  const backup = decodeBackup(await file.text().catch(() => ''));
+  if (!backup) {
+    showRestoreDialog('Couldn’t open backup', 'That file isn’t a complete Serve Receive backup. Your setups have not been changed.');
+    return;
+  }
+  const added = setupsToRestore(backup);
+  if (!added.length) {
+    showRestoreDialog('Nothing to restore', 'Every setup in this backup is already here.');
+    return;
+  }
+  const names = namesList(added.map(s => s.name));
+  const skipped = backup.setups.length - added.length;
+  showRestoreDialog(`Restore ${added.length} setup${added.length === 1 ? '' : 's'}?`,
+    persistenceIssue === 'unreadableLibrary'
+      ? `${names}. The saved data that couldn’t be opened is set aside in this browser, not deleted.`
+      : `${names} will be added to your setups.${skipped ? ` ${skipped} already here will be skipped.` : ''} Nothing you have now is changed.`,
+    backup);
+}
+
+function confirmRestore() {
+  const backup = ui.pendingRestore;
+  ui.pendingRestore = null;
+  if (backup && !restoreBackup(backup)) {
+    showRestoreDialog('Couldn’t restore backup', 'This browser doesn’t have room to save these setups. Photos take up the most space. Your setups have not been changed.');
+  }
 }
 
 function handleAction(action) {
@@ -1014,10 +1109,11 @@ function handleAction(action) {
     'export-png': () => runExport(exportImage),
     'export-pdf': () => runExport(exportPrintPDF),
     'open-link': openLinkDialog,
-    'smart-arrange': () => smartArrange(ui.rotation),
-    'smart-arrange-all': smartArrangeAll,
+    'smart-arrange': () => smartArrangeCourt(ui.rotation),
+    'smart-arrange-all': smartArrangeAllCourts,
     'retry-save': retryPersistence,
-    'export-backup': downloadBackup
+    'export-backup': downloadBackup,
+    'restore-backup': chooseBackup
   };
   if (!actions[action]) return;
   if (!isDocked() && ['show-qr', 'export-png', 'export-pdf', 'open-link'].includes(action)) closeSettings();
@@ -1075,6 +1171,12 @@ function wireControls() {
   $('phone-court-view-button').addEventListener('click', () => openMenu($('phone-court-view-button'), courtViewMenuItems(ui.rotation)));
   $('phone-reset-button').addEventListener('click', () => resetCourtFromControls(ui.rotation));
 
+  $('phone-smart-button').innerHTML = SMART_BUTTON_CONTENT;
+  $('phone-smart-button').addEventListener('click', () => smartArrangeFromControls(ui.rotation));
+  $('backup-input').addEventListener('change', event => {
+    if (event.target.files[0]) openBackup(event.target.files[0]);
+  });
+
   $('import-form').addEventListener('submit', event => {
     event.preventDefault();
     const name = $('import-name').value.trim();
@@ -1104,12 +1206,18 @@ function wireControls() {
   wireDialog($('rename-dialog'), () => renameCurrentSetup($('rename-name').value));
   wireDialog($('delete-dialog'), deleteCurrentSetup);
   wireDialog($('reset-all-dialog'), resetAllCourts);
+  wireDialog($('restore-dialog'), confirmRestore);
   wireDialog($('system-dialog'), () => {
     if (ui.pendingSystem) setSystem(ui.pendingSystem);
     ui.pendingSystem = null;
   });
   wireDialog($('qr-dialog'), () => {});
   wireDialog($('open-link-dialog'), () => {});
+  $('open-link-input').addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    $('open-link-form').requestSubmit();
+  });
   $('open-link-form').addEventListener('submit', event => {
     const payload = payloadFromText($('open-link-input').value);
     event.preventDefault();

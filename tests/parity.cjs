@@ -14,7 +14,8 @@ function app(saved = null) {
         this.naturalHeight = this.naturalWidth;
         if (this.naturalWidth) this.onload?.(); else this.onerror?.(); }
     },
-    window: { localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) },
+    window: { localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value),
+        removeItem: key => stored.delete(key) },
       matchMedia: () => ({ matches: false }) }, document: { addEventListener() {}, createElement(tag) {
       assert.equal(tag, 'canvas');
       return { getContext: () => ({ measureText: text => ({ width: text.length * 12 }) }) };
@@ -480,4 +481,135 @@ test('reset control reflects saved court positions and resets only its own rotat
   assert.equal(run('undoStack.length'), 1);
   run('undo()');
   assert.deepEqual(clean(run('stateSnapshot()')), before);
+});
+
+test('a restored backup adds setups beside the current ones, once', () => {
+  const run = app();
+  run(`startApp(); renameCurrentSetup('Varsity'); setPlayerLabel('O1', 'ANA');
+    setPlayerImage('O1', '${photo}', '${source}', { centerX: 0.4, centerY: 0.6, zoom: 2 }); setTeamLogo('${photo}');
+    const varsity = library.currentID; newSetup('JV', '6-2', 'smart'); const jv = library.currentID;`);
+  const backup = run('backupText()');
+  assert.equal(run('setupsToRestore(decodeBackup(backupText())).length'), 0);
+
+  const phone = app();
+  phone(`startApp(); setPlayerLabel('S', 'KIM'); nudgePlayer(0, 6, 0, -4); const open = library.currentID;
+    const backup = decodeBackup(${JSON.stringify(backup)}); restoreBackup(backup)`);
+  assert.deepEqual(clean(phone('library.setups.map(s => s.name)')), ['My formation', 'Varsity', 'JV']);
+  assert.equal(phone("library.currentID === open && state.playerLabels.S === 'KIM' && canUndo()"), true);
+  assert.equal(phone('lastRearrangement.what'), 'Restored 2 setups');
+  assert.equal(phone('canUndoRearrangement()'), false);
+  phone('restoreBackup(backup)');
+  assert.equal(phone('library.setups.length'), 3);
+  const relaunched = app(phone('window.localStorage.getItem(LIBRARY_KEY)'));
+  relaunched("startApp(); switchToSetup(library.setups[1].id)");
+  assert.deepEqual(clean(relaunched('state.images')), JSON.parse(backup).setups[0].images);
+
+  // Edited since: the older version is a separate copy, and the newer edits stay.
+  run(`const old = decodeBackup(${JSON.stringify(backup)}); renameCurrentSetup('Freshmen');
+    switchToSetup(varsity); setPlayerLabel('O1', 'BEA'); restoreBackup(old); restoreBackup(old)`);
+  assert.deepEqual(clean(run('library.setups.map(s => s.name)')), ['Varsity', 'Freshmen', 'Varsity (backup)']);
+  assert.deepEqual(clean(run('library.setups.map(s => setupPayload(s).labels.O1 || null)')), ['BEA', null, 'ANA']);
+  assert.equal(run('new Set(library.setups.map(s => s.id)).size'), 3);
+});
+
+test('an iPhone or iPad backup restores with its photos, crops and dates', () => {
+  const run = app();
+  const bare = value => value.slice(value.indexOf(',') + 1);
+  // The app stores bare bytes, so the image type comes from their signature.
+  const photo = 'data:image/png;base64,iVBORw0KGgo=', source = 'data:image/jpeg;base64,/9j/4AAQ';
+  const native = { currentID: '9D1C7E0A-0000-4000-8000-000000000001', setups: [{
+    id: '9D1C7E0A-0000-4000-8000-000000000001', name: 'Club', json: run('payloadJSON(buildSharePayload())'),
+    modified: 813851520.25, images: { players: { O1: bare(photo) }, playerSources: { O1: bare(source) },
+      playerCrops: { O1: { centerX: 0.4, centerY: 0.6, zoom: 2 } }, watermarkOpacity: 0.23 } }] };
+  run(`startApp(); restoreBackup(decodeBackup(${JSON.stringify(JSON.stringify(native))}))`);
+  assert.equal(run('library.setups[1].modified'), '2026-10-16T13:52:00.250Z');
+  run('switchToSetup(library.setups[1].id)');
+  assert.deepEqual(clean(run('state.images')), { players: { O1: photo }, playerSources: { O1: source },
+    playerCrops: { O1: { centerX: 0.4, centerY: 0.6, zoom: 2 } }, teamLogo: null, watermarkOpacity: 0.23 });
+});
+
+test('incomplete backups are refused and a full browser leaves everything as it was', () => {
+  const run = app();
+  run('startApp()');
+  const backup = run('backupText()');
+  for (const text of ['', 'not json', '{"a":1}', '{"setups":[]}', backup.slice(0, backup.length / 2),
+    JSON.stringify({ setups: [JSON.parse(backup).setups[0], { id: 'x', name: 'Bad', json: '{}' }] })]) {
+    assert.equal(run(`decodeBackup(${JSON.stringify(text)})`), null);
+  }
+  run(`const other = decodeBackup(backupText()); other.setups[0].name = 'Other'; other.setups[0].id = 'other';
+    const saved = window.localStorage.getItem(LIBRARY_KEY); const write = window.localStorage.setItem;
+    window.localStorage.setItem = (key, value) => { if (value.length > saved.length + 20) throw new Error('Quota'); write(key, value); }`);
+  assert.equal(run('restoreBackup(other)'), false);
+  assert.equal(run('library.setups.length'), 1);
+  assert.equal(run('persistenceIssue'), null);
+  assert.equal(run('JSON.parse(window.localStorage.getItem(LIBRARY_KEY)).setups.length'), 1);
+});
+
+test('a backup rescues an unreadable library without discarding it', () => {
+  const run = app('damaged');
+  const source = app();
+  source("startApp(); renameCurrentSetup('Varsity')");
+  run(`startApp(); const kept = {}; const write = window.localStorage.setItem;
+    window.localStorage.setItem = (key, value) => { kept[key] = value; write(key, value); };`);
+  assert.equal(run('persistenceIssue'), 'unreadableLibrary');
+  assert.equal(run(`restoreBackup(decodeBackup(${JSON.stringify(source('backupText()'))}))`), true);
+  assert.equal(run('persistenceIssue'), null);
+  assert.equal(run('currentSetupName()'), 'Varsity');
+  assert.equal(run("kept[Object.keys(kept).find(k => k.includes('.unreadable-'))]"), 'damaged');
+  run("setPlayerLabel('O1', 'ANA')");
+  assert.equal(run('setupPayload(JSON.parse(window.localStorage.getItem(LIBRARY_KEY)).setups[0]).labels.O1'), 'ANA');
+});
+
+test('actions that change nothing leave Undo alone and say so', () => {
+  const run = app();
+  run("startApp(); resetCourt(0); resetCourt(0)");
+  assert.equal(run('undoStack.length'), 1);
+  assert.equal(run('lastRearrangement.what'), 'R1 is already in court positions');
+  assert.equal(run('canUndoRearrangement()'), false);
+  run('smartArrangeAll(); smartArrangeAll(); smartArrange(2)');
+  assert.equal(run('undoStack.length'), 2);
+  assert.equal(run('lastRearrangement.what'), 'R3 is already smart arranged');
+  run('resetCourt(0); const depth = undoStack.length; for (let i = 0; i < 35; i++) nudgePlayer(0, 4, -1, 0);');
+  assert.ok(run('undoStack.length - depth') < 30);
+  assert.ok(run("undoStack.some(e => e.label === 'Reset rotation')"));
+});
+
+test('Smart Arrange shows the receive view it changed', () => {
+  const run = app();
+  run('startApp(); ui.zoneView = new Set([1, 2]); smartArrangeFromControls(1)');
+  assert.deepEqual(clean(run('[...ui.zoneView]')), [2]);
+  assert.equal(run('ui.rotation'), 1);
+  run("handleAction('smart-arrange-all')");
+  assert.equal(run('ui.zoneView.size'), 0);
+});
+
+test('a link is found inside a pasted message', () => {
+  const run = app();
+  run("startApp(); setPlayerLabel('O1', 'ANA'); const link = 'https://timbergeron.com/sr/#' + shareHash()");
+  for (const text of ['link', "'Here you go: ' + link + ' - see you Tuesday!'", "'(' + link + ')'",
+    "link + '\\n\\nSent from my iPhone'", 'shareHash()', "'sr=broken then ' + link"]) {
+    assert.equal(run(`payloadFromText(${text})?.labels.O1`), 'ANA', text);
+  }
+  assert.equal(run("payloadFromText('no link here')"), null);
+  assert.equal(run("payloadFromText('https://example.com/#other')"), null);
+});
+
+test('grouped writes keep every edit and unchanged state writes nothing', () => {
+  const run = app();
+  run(`startApp(); let timers = [], writes = 0; const write = window.localStorage.setItem;
+    window.localStorage.setItem = (key, value) => { writes++; write(key, value); };
+    globalThis.setTimeout = work => timers.push(work); globalThis.clearTimeout = () => { timers = []; };
+    coalescesSaves = true; setPlayerLabel('O1', 'A'); setPlayerLabel('O1', 'AN'); setPlayerLabel('O1', 'ANA');`);
+  const saved = "setupPayload(JSON.parse(window.localStorage.getItem(LIBRARY_KEY)).setups[0]).labels.O1";
+  assert.equal(run('writes'), 0);
+  run('timers.shift()()');
+  assert.equal(run('writes'), 1);
+  assert.equal(run(saved), 'ANA');
+  run("bumpShare(); finishSaving()");
+  assert.equal(run('writes'), 1);
+  run("setPlayerLabel('O1', 'BEA'); finishSaving(); finishSaving()");
+  assert.equal(run('writes'), 2);
+  assert.equal(run(saved), 'BEA');
+  run("setPlayerLabel('O1', 'CAT'); newSetup('Next', '5-1', 'smart')");
+  assert.equal(run(saved), 'CAT');
 });
